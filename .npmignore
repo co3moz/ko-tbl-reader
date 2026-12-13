@@ -1,0 +1,5 @@
+.vscode/
+.eslintrc
+.gitignore
+doc/*.png
+test/
