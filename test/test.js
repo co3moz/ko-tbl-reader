@@ -1,11 +1,15 @@
 "use strict";
 
+const assert = require("assert");
+const { execFileSync } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const decryption = require("../lib/decryption/index.cjs");
 const { parse } = require("../lib/parser.cjs");
 const { walk } = require("../lib/header.cjs");
 const writer = require("../lib/writer.cjs");
+const tbl = require("../lib/index.cjs");
 
 /**
  * Every fixture with the layout it must produce. A wrong key cannot pass:
@@ -149,7 +153,348 @@ async function main() {
 
   console.log("");
   console.log(passed + " of " + (passed + failed) + " tables parsed as expected");
-  process.exitCode = failed ? 1 : 0;
+
+  const queryFailed = await runQueryTests();
+  process.exitCode = failed || queryFailed ? 1 : 0;
+}
+
+async function runQueryTests() {
+  const query = tbl.query;
+  const binPath = path.join(__dirname, "..", "lib", "bin.js");
+  const zonesPath = path.join(__dirname, "Zones.tbl");
+  const zones = await tbl(zonesPath);
+
+  const sample = {
+    "a.b": 42,
+    items: [
+      { name: "alice", age: 25, active: true, note: null },
+      { name: "bob", age: 17, active: true, note: "junior" },
+      { name: "carol", age: 30, active: false, note: "paused" },
+    ],
+  };
+
+  const cases = [
+    ["root", () => assert.strictEqual(query(sample, "."), sample)],
+    ["empty query", () => assert.strictEqual(query(sample, ""), undefined)],
+    ["null data", () => assert.strictEqual(query(null, ".a"), undefined)],
+    ["bracket quoted key", () => assert.strictEqual(query(sample, ".['a.b']"), 42)],
+    ["double-quoted key", () => assert.strictEqual(query(sample, '.["a.b"]'), 42)],
+    ["0-based index", () => assert.strictEqual(query(sample, ".items.0.name"), "alice")],
+    ["find default", () => assert.strictEqual(query(sample, '.items.{.name=="bob"}.age'), 17)],
+    ["find single =", () => assert.strictEqual(query(sample, ".items.{.note=null}.name"), "alice")],
+    [
+      "filter && + map",
+      () =>
+        assert.deepStrictEqual(
+          query(sample, ".items.{filter .age>=18 && .active==true}.{map .name}"),
+          ["alice"]
+        ),
+    ],
+    [
+      "filter || + map",
+      () =>
+        assert.deepStrictEqual(
+          query(sample, ".items.{filter .age<18 || .active==false}.{map .name}"),
+          ["bob", "carol"]
+        ),
+    ],
+    [
+      "filter != + length",
+      () => assert.strictEqual(query(sample, ".items.{filter .note!=null}.length"), 2),
+    ],
+    [
+      "table query default rows find + col",
+      () => assert.strictEqual(query(zones, ".{.0==10}.2"), "karus2004"),
+    ],
+    [
+      "table query explicit .rows still works",
+      () => assert.strictEqual(query(zones, ".rows.{.0==10}.2"), "karus2004"),
+    ],
+    [
+      "table query default rows filter + map",
+      () =>
+        assert.deepStrictEqual(
+          query(zones, ".{filter .0>=10 && .0<=30}.{map .2}"),
+          ["karus2004", "Elmo2004"]
+        ),
+    ],
+    [
+      "table query map .0 gets first column",
+      () => assert.strictEqual(query(zones, ".{map .0}.1"), 10),
+    ],
+    [
+      "table query root . returns rows",
+      () => assert.strictEqual(query(zones, "."), zones.rows),
+    ],
+    [
+      "table query .length returns row count",
+      () => assert.strictEqual(query(zones, ".length"), 44),
+    ],
+    [
+      "cli -q primitive",
+      () => {
+        const out = execFileSync(process.execPath, [binPath, zonesPath, "-q", ".encryption"], {
+          encoding: "utf8",
+        });
+        assert.strictEqual(out.trim(), "standard");
+      },
+    ],
+    [
+      "cli -j -q primitive",
+      () => {
+        const out = execFileSync(process.execPath, [binPath, zonesPath, "-j", "-q", ".encryption"], {
+          encoding: "utf8",
+        });
+        assert.strictEqual(out.trim(), '"standard"');
+      },
+    ],
+    [
+      "cli -j -q filter+map without .rows",
+      () => {
+        const out = execFileSync(
+          process.execPath,
+          [binPath, zonesPath, "-j", "-q", ".{filter .0>=10 && .0<=30}.{map .2}"],
+          { encoding: "utf8" }
+        );
+        assert.deepStrictEqual(JSON.parse(out), ["karus2004", "Elmo2004"]);
+      },
+    ],
+    [
+      "cli -k -q korean without .rows",
+      () => {
+        const out = execFileSync(process.execPath, [binPath, zonesPath, "-k", "-q", ".0.3"], {
+          encoding: "utf8",
+        });
+        assert.strictEqual(out.trim(), "실행파일 체크 라인");
+      },
+    ],
+    [
+      "cli -q no match prints empty",
+      () => {
+        const out = execFileSync(
+          process.execPath,
+          [binPath, zonesPath, "-q", ".{.0==999999}"],
+          { encoding: "utf8" }
+        );
+        assert.strictEqual(out, "");
+      },
+    ],
+    [
+      "cli -q on json input",
+      () => {
+        const tmpJson = path.join(os.tmpdir(), "ko-tbl-reader-query-test.json");
+        fs.writeFileSync(tmpJson, JSON.stringify(zones), "utf8");
+        try {
+          const out = execFileSync(process.execPath, [binPath, tmpJson, "-q", ".{.0==10}.2"], {
+            encoding: "utf8",
+          });
+          assert.strictEqual(out.trim(), "karus2004");
+        } finally {
+          fs.unlinkSync(tmpJson);
+        }
+      },
+    ],
+    [
+      "cli -q rejects -o",
+      () => {
+        let failedAsExpected = false;
+        try {
+          execFileSync(
+            process.execPath,
+            [binPath, zonesPath, "-q", ".rowCount", "-o", path.join(os.tmpdir(), "unused.tbl")],
+            { stdio: "pipe" }
+          );
+        } catch (err) {
+          failedAsExpected = err.status !== 0;
+        }
+        assert.strictEqual(failedAsExpected, true);
+      },
+    ],
+    [
+      "set 0-based nested index without .rows",
+      () => {
+        const data = { rows: [[1, "a"], [2, "b"]] };
+        const changes = tbl.set(data, "1.1", "B");
+        assert.strictEqual(changes.length, 1);
+        assert.strictEqual(changes[0].path, ".1.1");
+        assert.strictEqual(data.rows[1][1], "B");
+      },
+    ],
+    [
+      "set explicit .rows still works",
+      () => {
+        const data = { rows: [[1, "a"], [2, "b"]] };
+        const changes = tbl.set(data, ".rows.1.1", "B");
+        assert.strictEqual(changes.length, 1);
+        assert.strictEqual(changes[0].path, ".rows.1.1");
+        assert.strictEqual(data.rows[1][1], "B");
+      },
+    ],
+    [
+      "set find + property",
+      () => {
+        const data = {
+          items: [
+            { name: "alice", age: 25 },
+            { name: "bob", age: 17 },
+          ],
+        };
+        const changes = tbl.set(data, '.items.{.name=="bob"}.age', 18);
+        assert.strictEqual(changes.length, 1);
+        assert.strictEqual(changes[0].path, ".items.1.age");
+        assert.strictEqual(data.items[1].age, 18);
+      },
+    ],
+    [
+      "set filter + map bulk edit",
+      () => {
+        const data = {
+          items: [
+            { name: "alice", age: 25, role: "user" },
+            { name: "bob", age: 17, role: "user" },
+            { name: "carol", age: 30, role: "user" },
+          ],
+        };
+        const changes = tbl.set(data, ".items.{filter .age>=18}.{map .role}", "adult");
+        assert.deepStrictEqual(
+          changes.map((c) => c.path),
+          [".items.0.role", ".items.2.role"]
+        );
+        assert.deepStrictEqual(
+          data.items.map((x) => x.role),
+          ["adult", "user", "adult"]
+        );
+      },
+    ],
+    [
+      "set filter last token on primitives",
+      () => {
+        const data = { tags: ["old", "keep", "old"] };
+        const changes = tbl.set(data, '.tags.{filter .=="old"}', "new");
+        assert.strictEqual(changes.length, 2);
+        assert.deepStrictEqual(data.tags, ["new", "keep", "new"]);
+      },
+    ],
+    [
+      "set filter + index replaces original slot",
+      () => {
+        const data = { tags: ["a", "x", "b", "x"] };
+        const changes = tbl.set(data, '.tags.{filter .=="x"}.1', "Y");
+        assert.strictEqual(changes.length, 1);
+        assert.strictEqual(changes[0].path, ".tags.3");
+        assert.deepStrictEqual(data.tags, ["a", "x", "b", "Y"]);
+      },
+    ],
+    [
+      "set map + filter",
+      () => {
+        const data = { rows: [[1, "empty"], [2, "keep"], [3, "empty"]] };
+        const changes = tbl.set(data, '.rows.{map .1}.{filter .=="empty"}', "none");
+        assert.deepStrictEqual(
+          changes.map((c) => c.path),
+          [".rows.0.1", ".rows.2.1"]
+        );
+        assert.deepStrictEqual(data.rows, [[1, "none"], [2, "keep"], [3, "none"]]);
+      },
+    ],
+    [
+      "cli -s 0.2=x + find + filter+map without .rows round-trip",
+      () => {
+        const tmpTbl = path.join(os.tmpdir(), "ko-tbl-reader-set-test.tbl");
+        try {
+          execFileSync(
+            process.execPath,
+            [
+              binPath,
+              zonesPath,
+              "-k",
+              "-s",
+              "0.2=RootEdited",
+              "-s",
+              ".{.0=10}.2=Moradon=1",
+              "-s",
+              ".{filter .0>=10 && .0<=30}.{map .6}=Edited",
+              "-o",
+              tmpTbl,
+            ],
+            { stdio: "pipe" }
+          );
+          const first = execFileSync(
+            process.execPath,
+            [binPath, tmpTbl, "-k", "-q", "0.2"],
+            { encoding: "utf8" }
+          );
+          assert.strictEqual(first.trim(), "RootEdited");
+
+          const name = execFileSync(
+            process.execPath,
+            [binPath, tmpTbl, "-k", "-q", ".{.0==10}.2"],
+            { encoding: "utf8" }
+          );
+          assert.strictEqual(name.trim(), "Moradon=1");
+
+          const col6 = execFileSync(
+            process.execPath,
+            [binPath, tmpTbl, "-k", "-j", "-q", ".{filter .0>=10 && .0<=30}.{map .6}"],
+            { encoding: "utf8" }
+          );
+          assert.deepStrictEqual(JSON.parse(col6), ["Edited", "Edited"]);
+        } finally {
+          if (fs.existsSync(tmpTbl)) fs.unlinkSync(tmpTbl);
+        }
+      },
+    ],
+    [
+      "cli -s rejects unknown key",
+      () => {
+        const tmpTbl = path.join(os.tmpdir(), "ko-tbl-reader-set-unknown.tbl");
+        let failedAsExpected = false;
+        try {
+          execFileSync(
+            process.execPath,
+            [binPath, zonesPath, "-s", ".nonexistent=123", "-o", tmpTbl],
+            { stdio: "pipe" }
+          );
+        } catch (err) {
+          failedAsExpected = err.status !== 0;
+        }
+        assert.strictEqual(failedAsExpected, true);
+        assert.strictEqual(fs.existsSync(tmpTbl), false);
+      },
+    ],
+    [
+      "cli -s rejects unmatched query",
+      () => {
+        const tmpTbl = path.join(os.tmpdir(), "ko-tbl-reader-set-miss.tbl");
+        let failedAsExpected = false;
+        try {
+          execFileSync(
+            process.execPath,
+            [binPath, zonesPath, "-s", ".{.0==999999}.2=x", "-o", tmpTbl],
+            { stdio: "pipe" }
+          );
+        } catch (err) {
+          failedAsExpected = err.status !== 0;
+        }
+        assert.strictEqual(failedAsExpected, true);
+        assert.strictEqual(fs.existsSync(tmpTbl), false);
+      },
+    ],
+  ];
+
+  let passed = 0;
+  let failed = 0;
+  for (const [name, fn] of cases) {
+    try {
+      fn();
+      passed++;
+    } catch (e) {
+      console.log("FAIL query: " + name + ": " + e.message);
+      failed++;
+    }
+  }
+  console.log(passed + " of " + (passed + failed) + " query tests passed");
+  return failed;
 }
 
 main().catch((e) => {

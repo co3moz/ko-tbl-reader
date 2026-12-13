@@ -26,6 +26,29 @@ With korean encoding
 ```sh
 npx ko-tbl-reader -j -k Zones.tbl
 ```
+
+## Querying
+
+Use `-q` (`--query`) to inspect, filter, find, or map rows (or table fields like `.encryption`, `.columns`, `.detector`) from a `.tbl` or `.json` file. Queries target rows directly by default, and array indices are 0-based:
+
+```sh
+npx ko-tbl-reader Zones.tbl -q ".0.1"
+npx ko-tbl-reader Zones.tbl -q ".{map .0}"
+npx ko-tbl-reader Zones.tbl -q ".{.0==10}.2"
+npx ko-tbl-reader Zones.tbl -q ".{filter .0>=10 && .0<=30}.{map .2}"
+npx ko-tbl-reader Zones.tbl -j -q ".{filter .0>=10 && .0<=30}.{map .2}"
+npx ko-tbl-reader Zones.tbl -q ".encryption"
+```
+
+Supported syntax:
+- `.` all rows
+- `.0`, `.0.1` 0-based row/column access (`.key`, `.['key']`, `.["key"]` for object properties)
+- `.{cond}` find first matching item in an array
+- `.{filter cond}` filter array items (`=`, `==`, `!=`, `>`, `<`, `>=`, `<=`, `&&`, `||`)
+- `.{map expr}` map each item in an array
+
+Add `-j` for compact JSON output and `-k` for korean (euc-kr) strings.
+
 ## Writing tbl files
 
 Export a table to json, edit it, and build a `.tbl` from it again:
@@ -44,14 +67,14 @@ field). Use `-e` to pick another one: `plain`, `standard`, `standard-0418` or
 npx ko-tbl-reader Zones.tbl -o Zones_plain.tbl -e plain
 ```
 
-Quick edits without json: `-s row.column=value` changes one cell (0 based,
-as the viewer shows them; the column may also be a detected name like `name`)
-and writes the file back in place, or to `-o` when given. Repeat it for more
-cells:
+Quick edits without json: `-s <query=value>` uses the same query syntax as `-q`
+(targets rows by default, 0-based indices, find, filter, map) and writes the
+file back in place, or to `-o` when given. Repeat it for more edits:
 
 ```sh
-npx ko-tbl-reader Zones.tbl -s 3.3=x
-npx ko-tbl-reader Zones.tbl -s 3.3=x -s 0.name=Moradon -o Zones_new.tbl
+npx ko-tbl-reader Zones.tbl -s "3.3=x"
+npx ko-tbl-reader Zones.tbl -s ".{.0==10}.2=Moradon" -o Zones_new.tbl
+npx ko-tbl-reader Zones.tbl -s ".{filter .0>=10 && .0<=30}.{map .2}=Updated" -o Zones_new.tbl
 ```
 
 Use `-k` on both sides when the strings are korean (euc-kr). `double` tables
@@ -64,6 +87,7 @@ From code:
 const tbl = require("ko-tbl-reader");
 
 const table = await tbl("Zones.tbl"); // { encryption, columns, rows, ... }
-table.rows[0][2] = "new name";
+const names = tbl.query(table, ".{filter .0>=10 && .0<=30}.{map .2}");
+tbl.set(table, ".{.0==10}.2", "Moradon");
 await tbl.writeTbl("Zones.tbl", table); // or tbl.toTbl(table) for a Buffer
 ```
