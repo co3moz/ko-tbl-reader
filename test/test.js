@@ -223,6 +223,73 @@ async function runQueryTests() {
       () => assert.strictEqual(query(zones, ".{map .0}.1"), 10),
     ],
     [
+      "like case-insensitive %pattern%",
+      () =>
+        assert.deepStrictEqual(
+          query(zones, ".{filter .2 like '%ELMO%'}.{map .2}"),
+          ["Elmo2004", "elmorad_intro"]
+        ),
+    ],
+    [
+      "like startsWith and _ wildcard",
+      () => {
+        assert.strictEqual(query(zones, ".{.2 like 'KARUS%'}.0"), 10);
+        assert.strictEqual(query(zones, ".{.2 like 'elmo____'}.0"), 20);
+        assert.strictEqual(query(zones, ".{.2 like 'elmo'}"), undefined);
+      },
+    ],
+    [
+      "like on numeric values and escaped backslash",
+      () => {
+        assert.strictEqual(query(zones, ".{filter .0 like '4%'}.length") > 0, true);
+        assert.strictEqual(query(zones, ".{.1 like 'Zones\\karus%'}.0"), 10);
+      },
+    ],
+    [
+      "not like excludes matches",
+      () => {
+        const res = query(sample, ".items.{filter .name not like '%A%'}.{map .name}");
+        assert.deepStrictEqual(res, ["bob"]);
+      },
+    ],
+    [
+      "~ / ~= defaults to case-insensitive contains and supports wildcards",
+      () => {
+        assert.deepStrictEqual(query(zones, ".{filter .2 ~ 'ELMO'}.{map .2}"), [
+          "Elmo2004",
+          "elmorad_intro",
+        ]);
+        assert.deepStrictEqual(query(zones, ".{filter .2 ~= 'karus%'}.{map .2}"), [
+          "karus2004",
+          "karus_intro",
+        ]);
+        assert.deepStrictEqual(
+          query(sample, ".items.{filter .name !~ 'a'}.{map .name}"),
+          ["bob"]
+        );
+        assert.deepStrictEqual(
+          query(sample, ".items.{filter .name !~= 'c%'}.{map .name}"),
+          ["alice", "bob"]
+        );
+      },
+    ],
+    [
+      "set with like filter",
+      () => {
+        const data = { rows: [[1, "Long Sword"], [2, "Iron Bow"], [3, "short sword"]] };
+        const changes = tbl.set(data, ".{filter .1 like '%sword%'}.{map .1}", "Blade");
+        assert.strictEqual(changes.length, 2);
+        assert.deepStrictEqual(data.rows, [[1, "Blade"], [2, "Iron Bow"], [3, "Blade"]]);
+      },
+    ],
+    [
+      "property named like still works with ==",
+      () => {
+        const list = [{ like: 5 }, { like: 10 }];
+        assert.strictEqual(query(list, ".{.like==10}.like"), 10);
+      },
+    ],
+    [
       "table query root . returns rows",
       () => assert.strictEqual(query(zones, "."), zones.rows),
     ],

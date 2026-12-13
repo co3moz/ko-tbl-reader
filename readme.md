@@ -36,6 +36,8 @@ npx ko-tbl-reader Zones.tbl -q ".0.1"
 npx ko-tbl-reader Zones.tbl -q ".{map .0}"
 npx ko-tbl-reader Zones.tbl -q ".{.0==10}.2"
 npx ko-tbl-reader Zones.tbl -q ".{filter .0>=10 && .0<=30}.{map .2}"
+npx ko-tbl-reader Zones.tbl -q ".{filter .2 like '%karus%'}.{map .2}"
+npx ko-tbl-reader Zones.tbl -q ".{filter .2 ~= 'elmo'}.{map .2}"
 npx ko-tbl-reader Zones.tbl -j -q ".{filter .0>=10 && .0<=30}.{map .2}"
 npx ko-tbl-reader Zones.tbl -q ".encryption"
 ```
@@ -44,7 +46,9 @@ Supported syntax:
 - `.` all rows
 - `.0`, `.0.1` 0-based row/column access (`.key`, `.['key']`, `.["key"]` for object properties)
 - `.{cond}` find first matching item in an array
-- `.{filter cond}` filter array items (`=`, `==`, `!=`, `>`, `<`, `>=`, `<=`, `&&`, `||`)
+- `.{filter cond}` filter array items (`=`, `==`, `!=`, `>`, `<`, `>=`, `<=`, `like`, `not like`, `~`, `~=`, `!~`, `!~=`, `&&`, `||`)
+  - `like` / `not like`: case-insensitive SQL `LIKE` (`%` matches any characters, `_` matches one character)
+  - `~` / `~=` / `!~` / `!~=`: same case-insensitive `LIKE`, and defaults to substring match when no `%`/`_` wildcard is given
 - `.{map expr}` map each item in an array
 
 Add `-j` for compact JSON output and `-k` for korean (euc-kr) strings.
