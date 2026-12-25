@@ -6,6 +6,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const decryption = require("../lib/decryption/index.cjs");
+const slam = require("../lib/decryption/slam.cjs");
 const { parse } = require("../lib/parser.cjs");
 const { walk } = require("../lib/header.cjs");
 const writer = require("../lib/writer.cjs");
@@ -81,7 +82,11 @@ async function main() {
     let encryption, table, decrypted, extra;
     try {
       [encryption, decrypted, extra] = await decryption(buffer);
-      table = parse(decrypted, true);
+      if (encryption === "slam" || (extra && extra.slam)) {
+        table = slam.parse(decrypted, true);
+      } else {
+        table = parse(decrypted, true);
+      }
     } catch (e) {
       console.log("FAIL " + file + ": " + e.message);
       failed++;
@@ -92,6 +97,53 @@ async function main() {
     if (encryption !== expected.encryption) {
       problems.push("encryption " + encryption + " != " + expected.encryption);
     }
+
+    if (encryption === "slam" || (extra && extra.slam)) {
+      if (table.wordCount !== expected.wordCount) {
+        problems.push("words " + table.wordCount + " != " + expected.wordCount);
+      }
+      if (expected.word) {
+        const [index, value] = expected.word;
+        const actual = table.words[index];
+        if (actual !== value) {
+          problems.push(
+            "word [" + index + "] is " + JSON.stringify(actual) +
+            " not " + JSON.stringify(value)
+          );
+        }
+      }
+
+      const raw = slam.parse(decrypted, false, { raw: true });
+      const rebuilt = writer.toTbl(raw, { encryption: encryption });
+      if (!rebuilt.equals(buffer)) {
+        problems.push("writing the raw slam list back does not give the same bytes");
+      }
+      try {
+        const fromKorean = writer.toTbl(table, { encryption: encryption, korean: true });
+        if (!fromKorean.equals(buffer)) {
+          problems.push("writing the euc-kr slam words back does not give the same bytes");
+        }
+      } catch (e) {
+        problems.push("writing the euc-kr slam words back failed: " + e.message);
+      }
+
+      if (problems.length) {
+        console.log("FAIL " + file + ": " + problems.join(", "));
+        failed++;
+        continue;
+      }
+
+      passed++;
+      console.log(
+        "ok   " + file.padEnd(24) + " " + encryption.padEnd(15) +
+        "        " +
+        String(table.wordCount).padStart(5) + " words " +
+        "round-trip " +
+        (buffer.length / 1024).toFixed(1) + " KB"
+      );
+      continue;
+    }
+
     if (table.columnCount !== expected.columnCount) {
       problems.push("columns " + table.columnCount + " != " + expected.columnCount);
     }
@@ -155,7 +207,8 @@ async function main() {
   console.log(passed + " of " + (passed + failed) + " tables parsed as expected");
 
   const queryFailed = await runQueryTests();
-  process.exitCode = failed || queryFailed ? 1 : 0;
+  const slamFailed = await runSlamTests();
+  process.exitCode = failed || queryFailed || slamFailed ? 1 : 0;
 }
 
 async function runQueryTests() {
@@ -646,6 +699,248 @@ async function runQueryTests() {
     }
   }
   console.log(passed + " of " + (passed + failed) + " query tests passed");
+  return failed;
+}
+
+function makeReferenceSlam(plainBuf) {
+  let key = 0x0464;
+  const ciphered = Buffer.alloc(plainBuf.length);
+  for (let i = 0; i < plainBuf.length; i++) {
+    const c = (plainBuf[i] ^ ((key >> 8) & 0xff)) & 0xff;
+    ciphered[i] = c;
+    key = ((c + key) * 0xce6d + 0x58bf) & 0xffff;
+  }
+  const out = Buffer.alloc(4 + ciphered.length);
+  out.writeUInt32LE(slam.crc32(ciphered), 0);
+  ciphered.copy(out, 4);
+  return out;
+}
+
+async function runSlamTests() {
+  const binPath = path.join(__dirname, "..", "lib", "bin.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ko-tbl-reader-slam-"));
+
+  const cases = [
+    [
+      "reference cipher + CRC32 matches slam.encode and slam.decode",
+      async () => {
+        const plain = Buffer.from("SLAM\r\nalpha\r\nbeta\r\ngamma\r\n", "latin1");
+        const expectedBuf = makeReferenceSlam(plain);
+        assert.strictEqual(slam.encode(plain).equals(expectedBuf), true);
+
+        const [enc, decrypted, extra] = await decryption(expectedBuf);
+        assert.strictEqual(enc, "slam");
+        assert.strictEqual(extra.slam, true);
+        assert.strictEqual(decrypted.equals(plain), true);
+        assert.deepStrictEqual(slam.parse(decrypted).words, ["alpha", "beta", "gamma"]);
+      },
+    ],
+    [
+      "corrupt CRC32 or bad magic is rejected",
+      async () => {
+        const valid = makeReferenceSlam(Buffer.from("SLAM\r\nword\r\n", "latin1"));
+        const badCrc = Buffer.from(valid);
+        badCrc[0] ^= 0xff;
+        assert.strictEqual(slam.tryDecode(badCrc), null);
+        assert.throws(() => slam.decode(badCrc), /crc32/i);
+
+        const badPayload = Buffer.from(valid);
+        badPayload[badPayload.length - 1] ^= 0x01;
+        assert.strictEqual(slam.tryDecode(badPayload), null);
+
+        const badMagic = makeReferenceSlam(Buffer.from("NOPE\r\nword\r\n", "latin1"));
+        assert.strictEqual(slam.tryDecode(badMagic), null);
+        assert.throws(() => slam.decode(badMagic), /magic/i);
+
+        let rejected = false;
+        try {
+          await decryption(badCrc);
+        } catch (e) {
+          rejected = /unknown table encryption/i.test(e.message);
+        }
+        assert.strictEqual(rejected, true);
+      },
+    ],
+    [
+      "byte-exact round-trip across all SLAM line framings",
+      async () => {
+        const payloads = [
+          "SLAM\r\nfoo\r\nbar\r\nbaz\r\n",
+          "SLAMfoo\r\nbar\r\n",
+          "SLAMfoo\r\nbar",
+          "SLAM\nfoo\nbar\n",
+          "SLAM\r\n",
+          "SLAM",
+        ];
+
+        for (let i = 0; i < payloads.length; i++) {
+          const original = makeReferenceSlam(Buffer.from(payloads[i], "latin1"));
+          const filePath = path.join(tmpDir, "framing_" + i + ".tbl");
+          fs.writeFileSync(filePath, original);
+
+          const parsed = await tbl(filePath);
+          assert.strictEqual(parsed.encryption, "slam");
+          const rebuilt = tbl.toTbl(parsed);
+          assert.strictEqual(
+            rebuilt.equals(original),
+            true,
+            "framing mismatch for payload " + JSON.stringify(payloads[i])
+          );
+        }
+      },
+    ],
+    [
+      "korean CP949 / EUC-KR SLAM round-trip",
+      async () => {
+        const words = ["욕설", "금지어", "갂테스트", "ascii_word"];
+        const filePath = path.join(tmpDir, "Slander.tbl");
+        const buf = await tbl.writeTbl(
+          filePath,
+          { encryption: "slam", leadingNewline: "\r\n", words: words },
+          { korean: true }
+        );
+
+        const loaded = await tbl(filePath, true);
+        assert.strictEqual(loaded.encryption, "slam");
+        assert.strictEqual(loaded.wordCount, words.length);
+        assert.deepStrictEqual(loaded.words, words);
+
+        const rebuilt = tbl.toTbl(loaded, { korean: true });
+        assert.strictEqual(rebuilt.equals(buf), true);
+      },
+    ],
+    [
+      "plain SLAM export and re-encryption round-trip",
+      async () => {
+        const original = makeReferenceSlam(Buffer.from("SLAM\r\none\r\ntwo\r\n", "latin1"));
+        const srcPath = path.join(tmpDir, "slander_src.tbl");
+        const plainPath = path.join(tmpDir, "slander_plain.tbl");
+        const reencPath = path.join(tmpDir, "slander_reenc.tbl");
+        fs.writeFileSync(srcPath, original);
+
+        const data = await tbl(srcPath);
+        await tbl.writeTbl(plainPath, data, { encryption: "plain" });
+        assert.strictEqual(fs.readFileSync(plainPath).toString("latin1"), "SLAM\r\none\r\ntwo\r\n");
+
+        const plainLoaded = await tbl(plainPath);
+        assert.strictEqual(plainLoaded.encryption, "plain");
+        assert.deepStrictEqual(plainLoaded.words, ["one", "two"]);
+
+        const reenc = await tbl.writeTbl(reencPath, plainLoaded, { encryption: "slam" });
+        assert.strictEqual(reenc.equals(original), true);
+      },
+    ],
+    [
+      "invalid encryption combinations throw clearly",
+      () => {
+        assert.throws(
+          () => tbl.toTbl({ words: ["a"] }, { encryption: "standard" }),
+          /slam word lists only support/i
+        );
+        assert.throws(
+          () => tbl.toTbl({ columns: ["int"], rows: [[1]] }, { encryption: "slam" }),
+          /SLAM payload/i
+        );
+      },
+    ],
+    [
+      "query and set work directly on SLAM word lists",
+      async () => {
+        const filePath = path.join(tmpDir, "query_slam.tbl");
+        await tbl.writeTbl(filePath, ["badword", "CurseWord", "other"]);
+        const data = await tbl(filePath);
+
+        assert.strictEqual(tbl.query(data, ".encryption"), "slam");
+        assert.strictEqual(tbl.query(data, ".wordCount"), 3);
+        assert.strictEqual(tbl.query(data, ".length"), 3);
+        assert.strictEqual(tbl.query(data, ".0"), "badword");
+        assert.deepStrictEqual(tbl.query(data, "."), ["badword", "CurseWord", "other"]);
+        assert.deepStrictEqual(tbl.query(data, ".{filter . like '%word%'}"), ["badword", "CurseWord"]);
+
+        const c1 = tbl.set(data, "0", "clean");
+        assert.strictEqual(c1.length, 1);
+        const c2 = tbl.set(data, '.{filter .=="other"}', "replaced");
+        assert.strictEqual(c2.length, 1);
+        assert.deepStrictEqual(data.words, ["clean", "CurseWord", "replaced"]);
+      },
+    ],
+    [
+      "cli -j, -q, -s, -o with .tbl, .json (object & array), and .txt",
+      async () => {
+        const origBuf = makeReferenceSlam(Buffer.from("SLAM\r\nfoo\r\nbar\r\nbaz\r\n", "latin1"));
+        const tblPath = path.join(tmpDir, "Slander_us.tbl");
+        const jsonPath = path.join(tmpDir, "Slander_us.json");
+        const rebuiltPath = path.join(tmpDir, "Slander_rebuilt.tbl");
+        const editedPath = path.join(tmpDir, "Slander_edited.tbl");
+        const arrJsonPath = path.join(tmpDir, "words_array.json");
+        const arrOutPath = path.join(tmpDir, "words_array.tbl");
+        const txtPath = path.join(tmpDir, "words.txt");
+        const txtOutPath = path.join(tmpDir, "words_txt.tbl");
+        fs.writeFileSync(tblPath, origBuf);
+
+        // -j -> json -> -o reproduces exact bytes
+        const jsonOut = execFileSync(process.execPath, [binPath, "-j", tblPath], {
+          encoding: "utf8",
+        });
+        const parsed = JSON.parse(jsonOut);
+        assert.strictEqual(parsed.encryption, "slam");
+        assert.strictEqual(parsed.wordCount, 3);
+        assert.deepStrictEqual(parsed.words, ["foo", "bar", "baz"]);
+
+        fs.writeFileSync(jsonPath, jsonOut, "utf8");
+        execFileSync(process.execPath, [binPath, jsonPath, "-o", rebuiltPath], { stdio: "pipe" });
+        assert.strictEqual(fs.readFileSync(rebuiltPath).equals(origBuf), true);
+
+        // -q queries SLAM directly
+        const qEnc = execFileSync(process.execPath, [binPath, tblPath, "-q", ".encryption"], {
+          encoding: "utf8",
+        });
+        assert.strictEqual(qEnc.trim(), "slam");
+        const qFilter = execFileSync(
+          process.execPath,
+          [binPath, tblPath, "-j", "-q", ".{filter . like 'b%'}"],
+          { encoding: "utf8" }
+        );
+        assert.deepStrictEqual(JSON.parse(qFilter), ["bar", "baz"]);
+
+        // -s edits words and writes back
+        execFileSync(
+          process.execPath,
+          [binPath, tblPath, "-s", "0=qux", "-s", '.{filter .=="baz"}=quux', "-o", editedPath],
+          { stdio: "pipe" }
+        );
+        const edited = await tbl(editedPath);
+        assert.deepStrictEqual(edited.words, ["qux", "bar", "quux"]);
+
+        // plain JSON array -> SLAM tbl
+        fs.writeFileSync(arrJsonPath, JSON.stringify(["w1", "w2"]), "utf8");
+        execFileSync(process.execPath, [binPath, arrJsonPath, "-o", arrOutPath], { stdio: "pipe" });
+        assert.deepStrictEqual((await tbl(arrOutPath)).words, ["w1", "w2"]);
+
+        // plain .txt word list -> SLAM tbl
+        fs.writeFileSync(txtPath, "\uFEFFfirst\r\nsecond\r\n\r\nthird\n", "utf8");
+        execFileSync(process.execPath, [binPath, txtPath, "-o", txtOutPath], { stdio: "pipe" });
+        assert.deepStrictEqual((await tbl(txtOutPath)).words, ["first", "second", "third"]);
+      },
+    ],
+  ];
+
+  let passed = 0;
+  let failed = 0;
+  try {
+    for (const [name, fn] of cases) {
+      try {
+        await fn();
+        passed++;
+      } catch (e) {
+        console.log("FAIL slam: " + name + ": " + e.message);
+        failed++;
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log(passed + " of " + (passed + failed) + " slam tests passed");
   return failed;
 }
 

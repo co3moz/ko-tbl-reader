@@ -67,11 +67,26 @@ npx ko-tbl-reader Zones.json -o Zones.tbl
 ```
 
 The written file uses the encryption the json was read with (its `encryption`
-field). Use `-e` to pick another one: `plain`, `standard`, `standard-0418` or
-`double`. A `.tbl` input works too, which re-encrypts a table:
+field). Use `-e` to pick another one: `plain`, `standard`, `standard-0418`,
+`double` or `slam`. A `.tbl` input works too, which re-encrypts a table:
 
 ```sh
 npx ko-tbl-reader Zones.tbl -o Zones_plain.tbl -e plain
+```
+
+### Slander / SLAM word lists (`Slander_us.tbl`, `Slander.tbl`)
+
+Slander `.tbl` files use a separate CRC32 + `SLAM` stream-cipher word list format
+(`encryption: "slam"`). They are detected automatically and work with `-j`, `-q`,
+`-s`, `-o`, and `-k` (CP949 / EUC-KR for Korean `Slander.tbl`):
+
+```sh
+npx ko-tbl-reader -j Slander_us.tbl > Slander_us.json
+npx ko-tbl-reader Slander_us.json -o Slander_us.tbl
+npx ko-tbl-reader Slander_us.tbl -q ".{filter . ~ 'bad'}"
+npx ko-tbl-reader Slander_us.tbl -s "0=replacement" -o Slander_us_new.tbl
+npx ko-tbl-reader words.txt -o Slander_us.tbl
+npx ko-tbl-reader -j -k Slander.tbl
 ```
 
 Quick edits without json: `-s <query=value>` uses the same query syntax as `-q`
