@@ -290,6 +290,91 @@ async function runQueryTests() {
       },
     ],
     [
+      "map format with placeholders",
+      () =>
+        assert.deepStrictEqual(
+          query(zones, ".{filter .0>=10 && .0<=30}.{map format '{.0} test {.2}' }"),
+          ["10 test karus2004", "20 test Elmo2004"]
+        ),
+    ],
+    [
+      "single item .{format '...'} and top-level format",
+      () => {
+        assert.strictEqual(query(zones, ".0.{format '{.0}: {.1}'}"), "0: knightonline.exe");
+        assert.strictEqual(query(zones, "format '{.file} ({.rowCount})'"), "Zones.tbl (44)");
+      },
+    ],
+    [
+      "format escaped braces, missing values, and nested expr",
+      () => {
+        assert.strictEqual(
+          query(sample, ".items.0.{format '{{{.name}}} ({.note})'}"),
+          "{alice} ()"
+        );
+        assert.strictEqual(
+          query(sample, ".{format 'adults: {.items.{filter .age>=18}.length}'}"),
+          "adults: 2"
+        );
+      },
+    ],
+    [
+      "format inside filter condition",
+      () =>
+        assert.deepStrictEqual(
+          query(zones, ".{filter format '{.0}-{.2}' like '%10-karus%'}.{map .2}"),
+          ["karus2004"]
+        ),
+    ],
+    [
+      "expression filter (.1+.2)==.3 and arithmetic precedence",
+      () => {
+        const rows = [
+          ["a", 2, 3, 5],
+          ["b", 4, 5, 10],
+          ["c", 10, 5, 15],
+        ];
+        assert.deepStrictEqual(query(rows, ".{filter (.1+.2)==.3}.{map .0}"), ["a", "c"]);
+        assert.deepStrictEqual(query(rows, ".{filter .1+.2*2==14}.{map .0}"), ["b"]);
+        assert.deepStrictEqual(query(rows, ".{filter (.3-.2)==.1 && .3%5==0}.{map .0}"), ["a", "c"]);
+      },
+    ],
+    [
+      "expression parenthesized logic, unary ! and -",
+      () => {
+        assert.deepStrictEqual(
+          query(zones, ".{filter (.0==10 || .0==20) && .2!='Elmo2004'}.{map .2}"),
+          ["karus2004"]
+        );
+        assert.deepStrictEqual(
+          query(sample, ".items.{filter !.active}.{map .name}"),
+          ["carol"]
+        );
+        assert.strictEqual(query([-5, 5], ".{.==-5}"), -5);
+      },
+    ],
+    [
+      "expression in map, format, top-level, and set",
+      () => {
+        const rows = [
+          ["a", 2, 3, 5],
+          ["b", 4, 5, 10],
+        ];
+        assert.deepStrictEqual(query(rows, ".{map (.1 + .2)}"), [5, 9]);
+        assert.deepStrictEqual(query(rows, ".{map format '{.0}={.1 + .2}'}"), ["a=5", "b=9"]);
+        assert.deepStrictEqual(
+          query(sample, ".items.{map (.note || 'none')}"),
+          ["none", "junior", "paused"]
+        );
+        assert.strictEqual(query(zones, "(.0.0 + .1.0)"), 10);
+        assert.strictEqual(query({ "user-name": "ok" }, ".user-name"), "ok");
+
+        const editable = { rows: [["a", 2, 3, 5], ["b", 4, 5, 10]] };
+        const changes = tbl.set(editable, ".{filter (.1+.2)==.3}.{map .0}", "ok");
+        assert.strictEqual(changes.length, 1);
+        assert.deepStrictEqual(editable.rows, [["ok", 2, 3, 5], ["b", 4, 5, 10]]);
+      },
+    ],
+    [
       "table query root . returns rows",
       () => assert.strictEqual(query(zones, "."), zones.rows),
     ],

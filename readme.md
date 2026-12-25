@@ -38,6 +38,8 @@ npx ko-tbl-reader Zones.tbl -q ".{.0==10}.2"
 npx ko-tbl-reader Zones.tbl -q ".{filter .0>=10 && .0<=30}.{map .2}"
 npx ko-tbl-reader Zones.tbl -q ".{filter .2 like '%karus%'}.{map .2}"
 npx ko-tbl-reader Zones.tbl -q ".{filter .2 ~= 'elmo'}.{map .2}"
+npx ko-tbl-reader Zones.tbl -q ".{filter (.0==10 || .0==20) && .2!='empty'}.{map format '[{.0}] {.2} ({.1})'}"
+npx ko-tbl-reader Zones.tbl -q ".{filter (.0 + 10) == 20}.{map .2}"
 npx ko-tbl-reader Zones.tbl -j -q ".{filter .0>=10 && .0<=30}.{map .2}"
 npx ko-tbl-reader Zones.tbl -q ".encryption"
 ```
@@ -46,10 +48,11 @@ Supported syntax:
 - `.` all rows
 - `.0`, `.0.1` 0-based row/column access (`.key`, `.['key']`, `.["key"]` for object properties)
 - `.{cond}` find first matching item in an array
-- `.{filter cond}` filter array items (`=`, `==`, `!=`, `>`, `<`, `>=`, `<=`, `like`, `not like`, `~`, `~=`, `!~`, `!~=`, `&&`, `||`)
+- `.{filter expr}` filter array items — supports full expressions with parentheses `(...)`, arithmetic (`+`, `-`, `*`, `/`, `%`), unary (`!`, `-`), column-to-column comparisons (`(.1+.2)==.3`), comparisons (`=`, `==`, `!=`, `>`, `<`, `>=`, `<=`), `like` / `not like` / `~` / `~=` / `!~` / `!~=`, and logical (`&&`, `||`)
   - `like` / `not like`: case-insensitive SQL `LIKE` (`%` matches any characters, `_` matches one character)
   - `~` / `~=` / `!~` / `!~=`: same case-insensitive `LIKE`, and defaults to substring match when no `%`/`_` wildcard is given
-- `.{map expr}` map each item in an array
+- `.{map expr}` map each item in an array (supports paths, expressions like `.{map (.0 * 2)}`, and `format`)
+- `format '{.0} test {.1}'` string template formatting (supports expressions inside `{...}` like `{.1 + .2}`; escape literal braces with `{{`/`}}` or `\{`/`\}`)
 
 Add `-j` for compact JSON output and `-k` for korean (euc-kr) strings.
 
