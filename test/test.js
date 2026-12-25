@@ -57,6 +57,13 @@ const EXPECTED = {
     columnCount: 37,
     rowCount: 807,
   },
+  // 1.7xx+ Quest_Helper.tbl uses DT_INT64 (type 10) for 64-bit nExp
+  "Quest_Helper.tbl": {
+    encryption: "standard-0418",
+    columnCount: 18,
+    rowCount: 4101,
+    cell: [0, 15, "18005_Bilbor.lua"],
+  },
 };
 
 async function main() {
@@ -434,6 +441,32 @@ async function runQueryTests() {
     [
       "table query .length returns row count",
       () => assert.strictEqual(query(zones, ".length"), 44),
+    ],
+    [
+      "int64 round-trip including values beyond MAX_SAFE_INTEGER",
+      () => {
+        const raw = writer.build({
+          columns: ["uint", "int64"],
+          rows: [
+            [1, 0],
+            [2, 283219090],
+            [3, "9223372036854775807"],
+            [4, "-9223372036854775808"],
+          ],
+        });
+        const parsed = parse(raw);
+        assert.deepStrictEqual(parsed.rows, [
+          [1, 0],
+          [2, 283219090],
+          [3, "9223372036854775807"],
+          [4, "-9223372036854775808"],
+        ]);
+        const rebuilt = writer.build({
+          columns: ["uint", "int64"],
+          rows: JSON.parse(JSON.stringify(parsed.rows)),
+        });
+        assert.strictEqual(rebuilt.equals(raw), true);
+      },
     ],
     [
       "cli -q primitive",
